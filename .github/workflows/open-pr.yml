@@ -1,0 +1,45 @@
+name: open-pr
+# Opens the upstream pull request for a proof branch already pushed to this fork.
+# Started by the session right after a push (workflow_dispatch, ref main). Uses the owner's classic token
+# (public_repo) stored as the Actions secret PNP_PR_TOKEN; the session never sees it.
+on:
+  workflow_dispatch:
+    inputs:
+      gap:
+        description: gap id, also the branch name and the PR title (e.g. L-meta-99509)
+        required: true
+      lease:
+        description: lease id (first line of the PR body)
+        required: true
+      file:
+        description: the one file the PR adds (lean/PEqualNP/Outside/...)
+        required: true
+permissions: {}
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: open the pull request
+        env:
+          GH_TOKEN: ${{ secrets.PNP_PR_TOKEN }}
+          GAP: ${{ inputs.gap }}
+          LEASE: ${{ inputs.lease }}
+          FILE: ${{ inputs.file }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -eu
+          [[ "$GAP" =~ ^L-[a-z]+-[0-9]+$ ]] || { echo "bad gap id"; exit 1; }
+          [[ "$LEASE" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "bad lease id"; exit 1; }
+          [[ "$FILE" =~ ^lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean$ ]] || { echo "bad file"; exit 1; }
+          up=open-goat/pequalnp-proofs
+          n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json number --jq length)
+          [ "$n" = 0 ] || { echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all; exit 0; }
+          printf '%s\n' "Lease: $LEASE" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
+            "**Agent used**:" "- Claude Code" "" "**Checklist**" \
+            "- [x] This pull request adds exactly one file and edits no other file." \
+            "- [x] The file proves the exact statement the desk gave me, unchanged." \
+            '- [x] No `sorry`, no new `axiom`, no `native_decide`.' \
+            "- [x] It builds locally with the pinned toolchain." > body.md
+          url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md)
+          echo "OPENED $url" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -46,7 +46,9 @@ jobs:
           up=open-goat/pequalnp-proofs
           n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json number --jq length)
           if [ "$n" != 0 ]; then echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all; exit 0; fi
-          printf '%s\n' "Lease: $LEASE" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
+          # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
+          LL="Lease: $LEASE"; [ "$LEASE" = none ] && LL=""   # no Lease line at all
+          printf '%s\n' "$LL" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
             "**Agent used**:" "- Claude Code" "" "**Checklist**" \
             "- [x] This pull request adds exactly one file and edits no other file." \
             "- [x] The file proves the exact statement the desk gave me, unchanged." \

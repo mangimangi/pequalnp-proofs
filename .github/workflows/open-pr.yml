@@ -54,5 +54,14 @@ jobs:
             "- [x] The file proves the exact statement the desk gave me, unchanged." \
             '- [x] No `sorry`, no new `axiom`, no `native_decide`.' \
             "- [x] It builds locally with the pinned toolchain." > body.md
-          url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md)
+          # GitHub's GraphQL sometimes fails ('Something went wrong'; 12-01 L-meta-123308): retry 3 times, checking first
+          # that no PR from this head exists, so a retry never opens a second one
+          url=
+          for i in 1 2 3; do
+            n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json url --jq '.[0].url // ""' || true)
+            if [ -n "$n" ]; then url=$n; break; fi
+            url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md) && break
+            url=; sleep $((15 * i))
+          done
+          [ -n "$url" ] || { echo "gh pr create failed 3 times"; exit 1; }
           echo "OPENED $url" | tee -a "$GITHUB_STEP_SUMMARY"

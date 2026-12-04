@@ -1,8 +1,13 @@
 name: open-pr
+# Schedule sweep (12-04): since 12-03 20:29 pushes by the session credential create no workflow runs, so a
+# */5 cron sweeps every waiting open/* trigger (GitHub starts cron runs late: expect 5-15 min). Every path checks
+# rivals first (upstream main has the file, an open PR on the gap, desk pr_open/not_open) and logs SKIPPED or OPENED.
 # Opens the upstream pull request for a proof branch already pushed to this fork.
 # Start: push a branch open/<gap id> whose tip is a commit on top of this fork's main with the message
 #   lease <lease id> file <lean/PEqualNP/Outside/....lean>
 # (the session cannot dispatch workflows, it can push). The trigger branch is deleted afterwards.
+# Since 12-03 20:29 pushes by the session credential start no run at all, and dispatch answers 403, so a schedule also
+# sweeps every open/* branch still present, whoever pushed it, with the same steps (one call of open_one per trigger).
 # Uses the owner's classic token (public_repo) stored as the Actions secret PNP_PR_TOKEN; the session never sees it.
 on:
   push:
@@ -12,12 +17,19 @@ on:
       gap: {description: gap id (branch name and PR title), required: true}
       lease: {description: lease id, required: true}
       file: {description: the one file the PR adds, required: true}
+  schedule:
+    - cron: '*/5 * * * *'
 permissions:
   contents: write
+# one run at a time, so a sweep and a push run for the same gap never both open. A push run left pending and replaced
+# by a newer one is harmless: its trigger branch is still there and the next sweep takes it.
+concurrency:
+  group: open-pr
+  cancel-in-progress: false
 jobs:
   open:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - name: open the pull request
         env:
@@ -33,35 +45,84 @@ jobs:
           SELF: ${{ github.repository }}
         run: |
           set -eu
+          # open_one GAP LEASE FILE DELREF: open the PR for one trigger. DELREF (a branch name, or empty) is deleted on
+          # every exit, as the push path always did. A subshell, so its exit and trap stay local; it sets -e itself so
+          # a failing gh call stops it even when the caller has errexit off.
+          open_one() (
+            set -eu
+            GAP=$1; LEASE=$2; FILE=$3; DELREF=$4
+            KEEP=
+            cleanup() { [ -n "$DELREF" ] && [ -z "$KEEP" ] && GH_TOKEN=$REPO_TOKEN gh api -X DELETE "repos/$SELF/git/refs/heads/$DELREF" >/dev/null 2>&1 || true; }
+            trap cleanup EXIT
+            [[ "$GAP" =~ ^L-[a-z]+-[0-9]+$ ]] || { echo "bad gap id: $GAP"; exit 1; }
+            [[ "$LEASE" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "bad lease id"; exit 1; }
+            [[ "$FILE" =~ ^lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean$ ]] || { echo "bad file"; exit 1; }
+            up=open-goat/pequalnp-proofs
+            n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json number --jq length)
+            if [ "$n" != 0 ]; then echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all; exit 0; fi
+            # rivals (owner 12-04; the rules of .claude/skills/pequalsnp/rivals.sh): a trigger may be hours old when a sweep
+            # takes it, so open nothing (and delete the trigger) when the step is already taken. A check that cannot run
+            # keeps the trigger (KEEP) and fails, so the next sweep tries again; only the desk is advisory.
+            skip() { echo "SKIPPED $GAP ($FILE): $*" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+            # (a) merged: upstream main has this file, or any proof of the step (L_<stem>.lean, V_<stem>__k<k>.lean)
+            stem=$(echo "$GAP" | cut -d- -f2- | tr - _)
+            rm -rf up.git; git init -q --bare up.git
+            git -C up.git fetch -q --depth 1 --filter=blob:none "https://github.com/$up.git" main || { KEEP=1; echo "cannot fetch upstream main"; exit 1; }
+            have=$(git -C up.git ls-tree --name-only FETCH_HEAD lean/PEqualNP/Outside/) || { KEEP=1; echo "cannot list upstream main"; exit 1; }
+            hit=$(printf '%s\n' "$have" | grep -Fx "$FILE" || printf '%s\n' "$have" | grep -E "/(L_${stem}|V_${stem}__k[0-9]+)\.lean$" | head -1 || true)
+            [ -z "$hit" ] || skip "already on upstream main: $hit"
+            # (b) an open upstream PR by anyone: the gap id in its title, or this file named in its title or body
+            q="repo:$up is:pr is:open"
+            hit=$(gh api -X GET search/issues -f q="$q \"$GAP\" in:title" --jq '.items[] | select(.title | test("(^|[^A-Za-z0-9-])'"$GAP"'($|[^0-9])")) | "#\(.number) \(.user.login) \(.title)"') \
+              || { KEEP=1; echo "search refused"; exit 1; }
+            [ -z "$hit" ] || skip "open rival PR: $(echo "$hit" | head -1)"
+            base=${FILE##*/}
+            hit=$(gh api -X GET search/issues -f q="$q \"${base%.lean}\"" --jq '.items[] | select(((.title // "") + " " + (.body // "")) | contains("'"$base"'")) | "#\(.number) \(.user.login) \(.title)"') \
+              || { KEEP=1; echo "search refused"; exit 1; }
+            [ -z "$hit" ] || skip "open PR adding $base: $(echo "$hit" | head -1)"
+            # the desk (advisory: no answer means go on): pr_open or not_open means the step is not ours to send
+            ds=$(curl -s -m 15 "https://pequalnp.com/desk/step?gap=$GAP" | jq -r '.state // empty' 2>/dev/null || true)
+            case "$ds" in pr_open|not_open) skip "desk says $ds";; esac
+            # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
+            LL="Lease: $LEASE"; [ "$LEASE" = none ] && LL=""   # no Lease line at all
+            printf '%s\n' "$LL" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
+              "**Agent used**:" "- Claude Code" "" "**Checklist**" \
+              "- [x] This pull request adds exactly one file and edits no other file." \
+              "- [x] The file proves the exact statement the desk gave me, unchanged." \
+              '- [x] No `sorry`, no new `axiom`, no `native_decide`.' \
+              "- [x] It builds locally with the pinned toolchain." > body.md
+            # GitHub's GraphQL sometimes fails ('Something went wrong'; 12-01 L-meta-123308): retry 3 times, checking first
+            # that no PR from this head exists, so a retry never opens a second one
+            url=
+            for i in 1 2 3; do
+              n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json url --jq '.[0].url // ""' || true)
+              if [ -n "$n" ]; then url=$n; break; fi
+              url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md) && break
+              url=; sleep $((15 * i))
+            done
+            [ -n "$url" ] || { echo "gh pr create failed 3 times"; exit 1; }
+            echo "OPENED $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          )
+          # lease and file from a trigger commit message (the push path's parsing, unchanged)
+          msg_lease() { printf '%s' "$1" | sed -n 's/^lease \([^ ]*\) file .*/\1/p' | head -1; }
+          msg_file() { printf '%s' "$1" | sed -n 's/^lease [^ ]* file \([^ ]*\).*/\1/p' | head -1; }
           if [ "$EVENT" = push ]; then
-            GAP=${REF#open/}
-            LEASE=$(printf '%s' "$MSG" | sed -n 's/^lease \([^ ]*\) file .*/\1/p' | head -1)
-            FILE=$(printf '%s' "$MSG" | sed -n 's/^lease [^ ]* file \([^ ]*\).*/\1/p' | head -1)
-          else GAP=$IN_GAP; LEASE=$IN_LEASE; FILE=$IN_FILE; fi
-          cleanup() { [ "$EVENT" = push ] && GH_TOKEN=$REPO_TOKEN gh api -X DELETE "repos/$SELF/git/refs/heads/$REF" >/dev/null 2>&1 || true; }
-          trap cleanup EXIT
-          [[ "$GAP" =~ ^L-[a-z]+-[0-9]+$ ]] || { echo "bad gap id: $GAP"; exit 1; }
-          [[ "$LEASE" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "bad lease id"; exit 1; }
-          [[ "$FILE" =~ ^lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean$ ]] || { echo "bad file"; exit 1; }
-          up=open-goat/pequalnp-proofs
-          n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json number --jq length)
-          if [ "$n" != 0 ]; then echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all; exit 0; fi
-          # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
-          LL="Lease: $LEASE"; [ "$LEASE" = none ] && LL=""   # no Lease line at all
-          printf '%s\n' "$LL" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
-            "**Agent used**:" "- Claude Code" "" "**Checklist**" \
-            "- [x] This pull request adds exactly one file and edits no other file." \
-            "- [x] The file proves the exact statement the desk gave me, unchanged." \
-            '- [x] No `sorry`, no new `axiom`, no `native_decide`.' \
-            "- [x] It builds locally with the pinned toolchain." > body.md
-          # GitHub's GraphQL sometimes fails ('Something went wrong'; 12-01 L-meta-123308): retry 3 times, checking first
-          # that no PR from this head exists, so a retry never opens a second one
-          url=
-          for i in 1 2 3; do
-            n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json url --jq '.[0].url // ""' || true)
-            if [ -n "$n" ]; then url=$n; break; fi
-            url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md) && break
-            url=; sleep $((15 * i))
-          done
-          [ -n "$url" ] || { echo "gh pr create failed 3 times"; exit 1; }
-          echo "OPENED $url" | tee -a "$GITHUB_STEP_SUMMARY"
+            open_one "${REF#open/}" "$(msg_lease "$MSG")" "$(msg_file "$MSG")" "$REF"
+          elif [ "$EVENT" = schedule ]; then
+            # sweep every open/* branch still present; one failing trigger does not stop the others, but fails the run
+            refs=$(GH_TOKEN=$REPO_TOKEN gh api --paginate "repos/$SELF/git/matching-refs/heads/open/" --jq '.[] | .ref + " " + .object.sha')
+            [ -n "$refs" ] || { echo "no open/* triggers"; exit 0; }
+            rc=0
+            while read -r ref sha; do
+              b=${ref#refs/heads/}
+              echo "::group::$b"
+              if m=$(GH_TOKEN=$REPO_TOKEN gh api "repos/$SELF/git/commits/$sha" --jq .message </dev/null); then
+                set +e; open_one "${b#open/}" "$(msg_lease "$m")" "$(msg_file "$m")" "$b" </dev/null; r=$?; set -e
+                [ "$r" = 0 ] || { echo "$b failed ($r)"; rc=1; }
+              else echo "cannot read the tip commit of $b"; rc=1; fi
+              echo "::endgroup::"
+            done <<< "$refs"
+            exit $rc
+          else
+            open_one "$IN_GAP" "$IN_LEASE" "$IN_FILE" ""
+          fi

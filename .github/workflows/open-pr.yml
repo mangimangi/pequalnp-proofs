@@ -1,7 +1,7 @@
 name: open-pr
 # Schedule sweep (12-04): since 12-03 20:29 pushes by the session credential create no workflow runs, so a
 # */5 cron sweeps every waiting open/* trigger (GitHub starts cron runs late: expect 5-15 min). Every path checks
-# rivals first (upstream main has the file, an open PR on the gap, desk pr_open/not_open) and logs SKIPPED or OPENED.
+# rivals first (upstream main has the file; for lease-none triggers also an open PR / desk pr_open) and logs SKIPPED or OPENED.
 # Opens the upstream pull request for a proof branch already pushed to this fork.
 # Start: push a branch open/<gap id> whose tip is a commit on top of this fork's main with the message
 #   lease <lease id> file <lean/PEqualNP/Outside/....lean>
@@ -71,18 +71,21 @@ jobs:
             have=$(git -C up.git ls-tree --name-only FETCH_HEAD lean/PEqualNP/Outside/) || { KEEP=1; echo "cannot list upstream main"; exit 1; }
             hit=$(printf '%s\n' "$have" | grep -Fx "$FILE" || printf '%s\n' "$have" | grep -E "/(L_${stem}|V_${stem}__k[0-9]+)\.lean$" | head -1 || true)
             [ -z "$hit" ] || skip "already on upstream main: $hit"
-            # (b) an open upstream PR by anyone: the gap id in its title, or this file named in its title or body
-            q="repo:$up is:pr is:open"
-            hit=$(gh api -X GET search/issues -f q="$q \"$GAP\" in:title" --jq '.items[] | select(.title | test("(^|[^A-Za-z0-9-])'"$GAP"'($|[^0-9])")) | "#\(.number) \(.user.login) \(.title)"') \
-              || { KEEP=1; echo "search refused"; exit 1; }
-            [ -z "$hit" ] || skip "open rival PR: $(echo "$hit" | head -1)"
-            base=${FILE##*/}
-            hit=$(gh api -X GET search/issues -f q="$q \"${base%.lean}\"" --jq '.items[] | select(((.title // "") + " " + (.body // "")) | contains("'"$base"'")) | "#\(.number) \(.user.login) \(.title)"') \
-              || { KEEP=1; echo "search refused"; exit 1; }
-            [ -z "$hit" ] || skip "open PR adding $base: $(echo "$hit" | head -1)"
-            # the desk (advisory: no answer means go on): pr_open or not_open means the step is not ours to send
-            ds=$(curl -s -m 15 "https://pequalnp.com/desk/step?gap=$GAP" | jq -r '.state // empty' 2>/dev/null || true)
-            case "$ds" in pr_open|not_open) skip "desk says $ds";; esac
+            # (b) open rival PRs and the desk: checked only for a trigger without a lease (lease none). With a lease we push
+            # anyway, as send.sh does: 21/21 leased duplicates behind a rival PR were credited (12-04 measurement, 60feacc3).
+            if [ "$LEASE" = none ]; then
+              q="repo:$up is:pr is:open"
+              hit=$(gh api -X GET search/issues -f q="$q \"$GAP\" in:title" --jq '.items[] | select(.title | test("(^|[^A-Za-z0-9-])'"$GAP"'($|[^0-9])")) | "#\(.number) \(.user.login) \(.title)"') \
+                || { KEEP=1; echo "search refused"; exit 1; }
+              [ -z "$hit" ] || skip "open rival PR: $(echo "$hit" | head -1)"
+              base=${FILE##*/}
+              hit=$(gh api -X GET search/issues -f q="$q \"${base%.lean}\"" --jq '.items[] | select(((.title // "") + " " + (.body // "")) | contains("'"$base"'")) | "#\(.number) \(.user.login) \(.title)"') \
+                || { KEEP=1; echo "search refused"; exit 1; }
+              [ -z "$hit" ] || skip "open PR adding $base: $(echo "$hit" | head -1)"
+              # the desk (advisory: no answer means go on): pr_open or not_open means the step is not ours to send
+              ds=$(curl -s -m 15 "https://pequalnp.com/desk/step?gap=$GAP" | jq -r '.state // empty' 2>/dev/null || true)
+              case "$ds" in pr_open|not_open) skip "desk says $ds";; esac
+            fi
             # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
             LL="Lease: $LEASE"; [ "$LEASE" = none ] && LL=""   # no Lease line at all
             printf '%s\n' "$LL" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \

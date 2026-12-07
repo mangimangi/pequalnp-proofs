@@ -85,8 +85,12 @@ jobs:
                 || { KEEP=1; echo "search refused"; exit 1; }
               [ -z "$hit" ] || skip "open PR adding $base: $(echo "$hit" | head -1)"
               # the desk (advisory: no answer means go on): pr_open or not_open means the step is not ours to send
-              ds=$(curl -s -m 15 "https://pequalnp.com/desk/step?gap=$GAP" | jq -r '.state // empty' 2>/dev/null || true)
-              case "$ds" in pr_open|not_open) skip "desk says $ds";; esac
+              # an unleased proof earns points only if nobody held or had reserved the unit when it was sent (join.txt,
+              # 2026-12-07): open the PR only when the desk reads plain `open` with no reason; no answer still means go on
+              dj=$(curl -s -m 15 "https://pequalnp.com/desk/step?gap=$GAP" || true)
+              ds=$(printf '%s' "$dj" | jq -r '.state // empty' 2>/dev/null || true)
+              dr=$(printf '%s' "$dj" | jq -r '.reason // empty' 2>/dev/null || true)
+              if [ -n "$ds" ] && { [ "$ds" != open ] || [ -n "$dr" ]; }; then skip "desk says $ds${dr:+ ($dr)}"; fi
             fi
             # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
             # lease 'reserved': a row the maintainers reserved for this account. No lease exists and rival PRs do not

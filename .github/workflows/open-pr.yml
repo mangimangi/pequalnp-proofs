@@ -58,8 +58,10 @@ jobs:
             [[ "$LEASE" =~ ^[A-Za-z0-9-]{1,64}$ ]] || { echo "bad lease id"; exit 1; }
             [[ "$FILE" =~ ^lean/PEqualNP/Outside/[A-Za-z0-9_]+\.lean$ ]] || { echo "bad file"; exit 1; }
             up=open-goat/pequalnp-proofs
-            n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json number --jq length)
-            if [ "$n" != 0 ]; then echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all; exit 0; fi
+            # only an OPEN pull request of ours blocks a new one: since 2026-12-07 a rejected PR is closed and a fix must
+            # be a new pull request (join.txt); a merged proof is caught by (a) below
+            n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state open --json number --jq length)
+            if [ "$n" != 0 ]; then echo "a PR from $OWNER:$GAP already exists"; gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state open; exit 0; fi
             # rivals (owner 12-04; the rules of .claude/skills/pequalsnp/rivals.sh): a trigger may be hours old when a sweep
             # takes it, so open nothing (and delete the trigger) when the step is already taken. A check that cannot run
             # keeps the trigger (KEEP) and fails, so the next sweep tries again; only the desk is advisory.
@@ -100,7 +102,7 @@ jobs:
             # that no PR from this head exists, so a retry never opens a second one
             url=
             for i in 1 2 3; do
-              n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state all --json url --jq '.[0].url // ""' || true)
+              n=$(gh pr list --repo "$up" --head "$GAP" --author "$OWNER" --state open --json url --jq '.[0].url // ""' || true)
               if [ -n "$n" ]; then url=$n; break; fi
               url=$(gh pr create --repo "$up" --base main --head "$OWNER:$GAP" --title "$GAP" --body-file body.md) && break
               url=; sleep $((15 * i))

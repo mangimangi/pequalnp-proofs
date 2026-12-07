@@ -87,7 +87,9 @@ jobs:
               case "$ds" in pr_open|not_open) skip "desk says $ds";; esac
             fi
             # lease 'none': a reserved row the desk invites to a hand-opened PR with no lease (owner 12-01): no Lease line
-            LL="Lease: $LEASE"; [ "$LEASE" = none ] && LL=""   # no Lease line at all
+            # lease 'reserved': a row the maintainers reserved for this account. No lease exists and rival PRs do not
+            # take it from us (12-05: two reserved rows were skipped here behind rival PRs), so only (a) applies.
+            LL="Lease: $LEASE"; { [ "$LEASE" = none ] || [ "$LEASE" = reserved ]; } && LL=""   # no Lease line at all
             printf '%s\n' "$LL" "" "**Gap id**: $GAP" "" "**The one file this adds**: $FILE" "" \
               "**Agent used**:" "- Claude Code" "" "**Checklist**" \
               "- [x] This pull request adds exactly one file and edits no other file." \
